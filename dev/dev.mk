@@ -347,9 +347,9 @@ DEV_OLM_RELEASED_BUNDLE_REPOSITORY ?= registry.redhat.io/workload-availability/$
 DEV_OLM_PREVIOUS_BUNDLE_IMAGE ?= $(if $(PREVIOUS_VERSION),$(DEV_OLM_RELEASED_BUNDLE_REPOSITORY):v$(PREVIOUS_VERSION),)
 
 # Pinned tools used directly by the shared targets. Operator Makefiles retain
-# ownership of their controller-gen and kustomize versions.
+# ownership of their controller-gen, kustomize, operator-sdk, and opm versions.
 DEV_OLM_OPERATOR_SDK_VERSION ?= $(if $(OPERATOR_SDK_VERSION),$(OPERATOR_SDK_VERSION),v1.42.3)
-DEV_OLM_OPM_VERSION ?= v1.42.0
+DEV_OLM_OPM_VERSION ?= $(if $(OPM_VERSION),$(OPM_VERSION),v1.74.0)
 DEV_OLM_CURL ?= curl
 DEV_OLM_GOOS ?= $(shell go env GOOS 2>/dev/null || uname -s | tr '[:upper:]' '[:lower:]')
 DEV_OLM_GOARCH ?= $(shell go env GOARCH 2>/dev/null || uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
