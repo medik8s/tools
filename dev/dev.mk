@@ -310,7 +310,9 @@ endif
 
 # Bundle identity and OLM installation settings.
 DEV_OLM_VERSION ?= $(if $(VERSION),$(VERSION),$(DEFAULT_VERSION))
-DEV_OLM_PACKAGE_NAME ?= $(OPERATOR_NAME)
+# Default to the OLM package name so the generated catalog's olm.package / olm.channel 
+# entries and the operator-sdk run/cleanup targets match the package the bundle declares.
+DEV_OLM_PACKAGE_NAME ?= $(if $(PACKAGE_NAME),$(PACKAGE_NAME),$(OPERATOR_NAME))
 DEV_OLM_OPERATOR_NAMESPACE ?= $(if $(OPERATOR_NAMESPACE),$(OPERATOR_NAMESPACE),openshift-workload-availability)
 DEV_OLM_CHANNEL ?= stable
 DEV_OLM_CHANNELS ?= $(if $(CHANNELS),$(CHANNELS),$(DEV_OLM_CHANNEL))
@@ -467,9 +469,14 @@ dev-olm-catalog-build: dev-olm-build-push dev-olm-opm ## Build an FBC image conn
 		if [ -n "$(DEV_OLM_PREVIOUS_BUNDLE_IMAGE)" ]; then \
 			echo "=== Rendering previous bundle $(DEV_OLM_PREVIOUS_BUNDLE_IMAGE) ==="; \
 			previous="$$($(DEV_OLM_OPM) render "$(DEV_OLM_PREVIOUS_BUNDLE_IMAGE)" --output yaml)"; \
-			printf '%s\n' "$$previous" >> "$(DEV_OLM_CATALOG_DIR)/index.yaml"; \
-			previous_name="$$(printf '%s\n' "$$previous" | awk '/^schema: olm.bundle$$|^image: /{bundle=1; next} bundle && /^name: /{print $$2; exit}')"; \
-			test -n "$$previous_name" || { echo "Error: unable to read previous bundle name." >&2; exit 1; }; \
+			previous_pkg="$$(printf '%s\n' "$$previous" | awk '/^schema: olm.bundle$$|^image: /{bundle=1; next} bundle && /^package: /{print $$2; exit}')"; \
+			if [ "$$previous_pkg" = "$(DEV_OLM_PACKAGE_NAME)" ]; then \
+				printf '%s\n' "$$previous" >> "$(DEV_OLM_CATALOG_DIR)/index.yaml"; \
+				previous_name="$$(printf '%s\n' "$$previous" | awk '/^schema: olm.bundle$$|^image: /{bundle=1; next} bundle && /^name: /{print $$2; exit}')"; \
+				test -n "$$previous_name" || { echo "Error: unable to read previous bundle name." >&2; exit 1; }; \
+			else \
+				echo "=== Skipping previous bundle: its package '$$previous_pkg' differs from the catalog package '$(DEV_OLM_PACKAGE_NAME)' (e.g. package rename); building a clean-root catalog ==="; \
+			fi; \
 		fi; \
 		for channel in $$(printf '%s' "$(DEV_OLM_CHANNELS)" | tr ',' ' '); do \
 			printf '%s\n' '---' 'schema: olm.channel' "package: $(DEV_OLM_PACKAGE_NAME)" "name: $$channel" 'entries:' "  - name: $$candidate_name" >> "$(DEV_OLM_CATALOG_DIR)/index.yaml"; \
