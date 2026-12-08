@@ -19,8 +19,8 @@ DEPLOY_NAME="$2"
 SERVICE_NAME="$3"
 
 # Check if certificate already exists and is ready AND deployment has the volume mount
-if ${KUBECTL} get certificate serving-cert -n "${NAMESPACE}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null | grep -q True; then
-    if ${KUBECTL} get deployment "${DEPLOY_NAME}" -n "${NAMESPACE}" -o jsonpath='{.spec.template.spec.volumes[*].name}' 2>/dev/null | grep -q cert; then
+if ${KUBECTL} get certificate serving-cert -n "${NAMESPACE}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null | grep True >/dev/null; then
+    if ${KUBECTL} get deployment "${DEPLOY_NAME}" -n "${NAMESPACE}" -o jsonpath='{.spec.template.spec.volumes[*].name}' 2>/dev/null | grep cert >/dev/null; then
         echo "  cert-manager already configured in ${NAMESPACE}."
         exit 0
     fi
@@ -76,14 +76,14 @@ ${KUBECTL} wait --for=condition=Ready certificate/serving-cert -n "${NAMESPACE}"
 for wh_type in mutatingwebhookconfigurations validatingwebhookconfigurations; do
     for wh in $(${KUBECTL} get "${wh_type}" -o name 2>/dev/null); do
         # Only annotate webhooks whose clientConfig targets our namespace
-        if ${KUBECTL} get "${wh}" -o jsonpath='{.webhooks[*].clientConfig.service.namespace}' 2>/dev/null | grep -qw "${NAMESPACE}"; then
+        if ${KUBECTL} get "${wh}" -o jsonpath='{.webhooks[*].clientConfig.service.namespace}' 2>/dev/null | grep -w "${NAMESPACE}" >/dev/null; then
             ${KUBECTL} annotate "${wh}" cert-manager.io/inject-ca-from="${NAMESPACE}/serving-cert" --overwrite 2>/dev/null || true
         fi
     done
 done
 
 # Patch deployment to mount the TLS secret at the path controller-runtime expects
-if ${KUBECTL} get deployment "${DEPLOY_NAME}" -n "${NAMESPACE}" -o jsonpath='{.spec.template.spec.volumes[*].name}' 2>/dev/null | grep -q cert; then
+if ${KUBECTL} get deployment "${DEPLOY_NAME}" -n "${NAMESPACE}" -o jsonpath='{.spec.template.spec.volumes[*].name}' 2>/dev/null | grep cert >/dev/null; then
     echo "  Deployment already has TLS volume mount — skipping patch."
 else
     CONTAINER_NAME=$(${KUBECTL} get deployment "${DEPLOY_NAME}" -n "${NAMESPACE}" \

@@ -285,7 +285,7 @@ json.dump(d,sys.stdout,indent=2)
     # the cluster may have been created with sudo (rootful podman) and won't
     # appear in rootless 'kind get clusters'.
     CLUSTER_EXISTS=false
-    if kind get clusters 2>/dev/null | grep -q "^${CLUSTER_NAME}$"; then
+    if kind get clusters 2>/dev/null | grep "^${CLUSTER_NAME}$" >/dev/null; then
         CLUSTER_EXISTS=true
     elif ${KUBECTL} cluster-info --context "kind-${CLUSTER_NAME}" &>/dev/null; then
         CLUSTER_EXISTS=true
@@ -437,8 +437,8 @@ EOF"
     # Label any non-CP nodes with the worker role (idempotent)
     LABELED=0
     for node in $(${KUBECTL} get nodes --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null); do
-        if ! ${KUBECTL} get node "$node" -o jsonpath='{.metadata.labels}' 2>/dev/null | grep -q 'node-role.kubernetes.io/control-plane'; then
-            if ${KUBECTL} get node "$node" -o jsonpath='{.metadata.labels}' 2>/dev/null | grep -q 'node-role.kubernetes.io/worker'; then
+        if ! ${KUBECTL} get node "$node" -o jsonpath='{.metadata.labels}' 2>/dev/null | grep 'node-role.kubernetes.io/control-plane' >/dev/null; then
+            if ${KUBECTL} get node "$node" -o jsonpath='{.metadata.labels}' 2>/dev/null | grep 'node-role.kubernetes.io/worker' >/dev/null; then
                 continue
             fi
             ${KUBECTL} label node "$node" node-role.kubernetes.io/worker="" 2>/dev/null || true
@@ -473,7 +473,7 @@ EOF"
         NODES=$(${KUBECTL} get nodes --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null)
     fi
     for node in ${NODES}; do
-        if echo "$node" | grep -q 'worker'; then
+        if [[ "$node" == *worker* ]]; then
             ${CONTAINER_TOOL} exec "$node" modprobe softdog soft_noboot=1 2>/dev/null && \
                 echo "  softdog (noboot) loaded on $node" || \
                 echo "  Warning: could not load softdog on $node (SNR/SBR watchdog reboot testing will be limited)"

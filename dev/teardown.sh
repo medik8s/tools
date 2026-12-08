@@ -60,7 +60,7 @@ fi
 
 export KIND_EXPERIMENTAL_PROVIDER="${CONTAINER_TOOL}"
 
-if kind get clusters 2>/dev/null | grep -q "^${CLUSTER_NAME}$"; then
+if kind get clusters 2>/dev/null | grep "^${CLUSTER_NAME}$" >/dev/null; then
     echo "=== Deleting Kind cluster '${CLUSTER_NAME}' ==="
 
     # Dynamically unmount all active NFS, CSI, and volume mounts listed in /proc/mounts
