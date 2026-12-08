@@ -1,0 +1,174 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kind-block-csi
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: provisioner
+  namespace: kind-block-csi
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kind-block-csi-provisioner
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, update]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses, csinodes]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kind-block-csi-provisioner
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kind-block-csi-provisioner
+subjects:
+  - kind: ServiceAccount
+    name: provisioner
+    namespace: kind-block-csi
+---
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: kind-block.medik8s.io
+spec:
+  attachRequired: false
+  volumeLifecycleModes: [Persistent]
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: medik8s-kind-block-per-node-rwx
+provisioner: kind-block.medik8s.io
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller
+  namespace: kind-block-csi
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: kind-block-csi-controller
+  template:
+    metadata:
+      labels:
+        app: kind-block-csi-controller
+    spec:
+      serviceAccountName: provisioner
+      nodeSelector:
+        medik8s.io/kind-block-fixture: "@FIXTURE@"
+      containers:
+        - name: driver
+          image: "@IMAGE@"
+          imagePullPolicy: Never
+          args: ["--dir", @DIRECTORY@, "--id", "@FIXTURE@", "--endpoint", "/socket/csi.sock"]
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: socket
+              mountPath: /socket
+            - name: devices
+              mountPath: /dev
+            - name: state
+              mountPath: @DIRECTORY@
+        - name: provisioner
+          image: registry.k8s.io/sig-storage/csi-provisioner:v5.3.0
+          args: ["--csi-address=/socket/csi.sock"]
+          volumeMounts:
+            - name: socket
+              mountPath: /socket
+      volumes:
+        - name: socket
+          emptyDir: {}
+        - name: devices
+          hostPath:
+            path: /dev
+            type: Directory
+        - name: state
+          hostPath:
+            path: @DIRECTORY@
+            type: Directory
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node
+  namespace: kind-block-csi
+spec:
+  selector:
+    matchLabels:
+      app: kind-block-csi-node
+  template:
+    metadata:
+      labels:
+        app: kind-block-csi-node
+    spec:
+      nodeSelector:
+        medik8s.io/kind-block-fixture: "@FIXTURE@"
+      containers:
+        - name: driver
+          image: "@IMAGE@"
+          imagePullPolicy: Never
+          args: ["--dir", @DIRECTORY@, "--id", "@FIXTURE@", "--endpoint", "/socket/csi.sock", "--node", "$(NODE_NAME)"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: socket
+              mountPath: /socket
+            - name: kubelet
+              mountPath: /var/lib/kubelet
+            - name: state
+              mountPath: @DIRECTORY@
+        - name: registrar
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.15.0
+          args: ["--csi-address=/socket/csi.sock", "--kubelet-registration-path=/var/lib/kubelet/plugins/kind-block.medik8s.io/csi.sock"]
+          volumeMounts:
+            - name: socket
+              mountPath: /socket
+            - name: registration
+              mountPath: /registration
+      volumes:
+        - name: socket
+          hostPath:
+            path: /var/lib/kubelet/plugins/kind-block.medik8s.io
+            type: DirectoryOrCreate
+        - name: registration
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: Directory
+        - name: kubelet
+          hostPath:
+            path: /var/lib/kubelet
+            type: Directory
+        - name: state
+          hostPath:
+            path: @DIRECTORY@
+            type: Directory

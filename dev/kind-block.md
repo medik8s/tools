@@ -1,4 +1,4 @@
-# Shared raw block storage on Kind
+# Raw block storage on Kind
 
 Set `KIND_BLOCK_STORAGE=true` when using the shared `dev-setup` and
 `dev-teardown` targets. Setup creates a disposable 64 MiB backing file, attaches
@@ -36,6 +36,69 @@ kubectl get pv,sc
 # Build, load, and deploy your application and a Block PVC.
 make dev-teardown
 ```
+
+## Private RWX Block volumes
+
+Set `KIND_BLOCK_MODE=per-node-rwx` to give each writer claim its own raw Block
+volume. The test CSI driver creates a separate backing file, direct I/O loop
+device, and device-mapper target for each claim. A loop device exposes a file
+as a block device. All workers share the Kind host kernel.
+
+The `medik8s-kind-block-per-node-rwx` StorageClass uses
+`WaitForFirstConsumer`. Start the writer first so the driver records its
+worker. A reader on a different worker can use the same claim. Set
+`persistentVolumeClaim.readOnly: true` on that Pod and use a `volumeDevice`.
+The driver assigns write access to the writer worker. The fixture checks this
+access through CSI volume publication.
+
+Use a generic ephemeral volume in the writer Pod if each replacement Pod needs
+a new claim. Specify `volumeMode: Block` and `accessModes: [ReadWriteMany]`.
+Kubernetes creates a new claim for a replacement Pod. An existing reader can
+keep the old claim until that reader stops. The driver then deletes the old
+volume.
+
+Each worker has synthetic topology labels. All workers use the region `kind`.
+Each worker has a different zone, such as `kind-1` or `kind-2`. Readers can
+access a volume across these zones.
+
+On Linux, use local rootful Docker or Podman. Setup also requires Go and
+`dmsetup`. On macOS, use a rootful Podman Machine with the same mode. The
+wrapper builds the driver inside the machine.
+
+```bash
+export CONTAINER_TOOL=docker
+export MEDIK8S_CLUSTER_NAME=private-rwx-dev
+export KIND_BLOCK_STORAGE=true
+export KIND_BLOCK_MODE=per-node-rwx
+export KIND_BLOCK_WORKERS=3
+export KIND_BLOCK_STATE_DIR="$PWD/dist/private-rwx-dev"
+export KUBECONFIG="$KIND_BLOCK_STATE_DIR/kubeconfig"
+export SKIP_REGISTRY=true
+
+sudo modprobe loop
+sudo modprobe dm_mod
+make dev-setup
+python3 dev/tests/kind_block_per_node_smoke.py
+make dev-teardown
+python3 dev/kind_block_per_node.py verify-clean
+```
+
+The mode accepts one or more workers. Use at least two for cross-worker reads.
+On macOS, run the smoke test through the Podman Machine wrapper:
+
+```bash
+python3 dev/kind_block_machine.py exec -- python3 dev/tests/kind_block_per_node_smoke.py
+```
+
+Use the fault command when the writer worker has one provisioned volume. For
+example, run `make dev-kind-block-fault NODE=private-rwx-dev-worker ACTION=error`.
+The fault affects that volume and its readers. Use `ACTION=restore` to restore
+the device. Stop only the writer workload to test reads while
+writes have stopped.
+
+Teardown restores device mappings before it stops the Kind nodes. It detaches
+the devices after the nodes stop. If detach fails, teardown keeps the backing
+file and its device record. Retry with the same fixture settings.
 
 ## Private Block volumes
 
@@ -180,7 +243,7 @@ Neither test qualifies SBR reboot evidence, hardware watchdogs, CSI behavior, or
 
 ## macOS with Podman Machine
 
-Both Block modes can execute inside an existing rootful Podman Machine.
+The Block modes can run inside an existing rootful Podman Machine.
 The macOS host needs Podman, Python 3, and SSH.
 Install kubectl on macOS to inspect workloads from the host.
 The wrapper starts a stopped machine. It does not create, resize, replace, or reboot the machine.
@@ -188,6 +251,7 @@ Set `KIND_BLOCK_MACHINE` when more than one machine exists.
 
 The wrapper installs missing Linux tools inside the VM.
 It downloads Kind v0.33.0, kubectl v1.35.0, and Go 1.26.0 when those tools are absent.
+When setup includes OLM, the wrapper installs Operator SDK v1.42.2 if the executable is absent.
 It checks each download against its published SHA256 checksum.
 Missing system tools use the guest package manager. Fedora CoreOS uses `rpm-ostree --apply-live`.
 Preparation stops if the tools or kernel features remain unavailable.

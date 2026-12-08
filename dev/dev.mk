@@ -141,7 +141,7 @@ dev-setup: ## Create Kind cluster and configure dependencies (SKIP_KIND=true for
 	@$(DEV_DIR)/setup.sh $(if $(filter true,$(SKIP_KIND)),--skip-kind) $(if $(filter true,$(KIND_HA)),--ha)
 
 .PHONY: dev-kind-block-reclaim dev-kind-block-fault
-dev-kind-block-reclaim: ## Prepare or reclaim a private PV (NODE, ACTION, NAMESPACE, POD)
+dev-kind-block-reclaim: ## Prepare or reclaim a private RWO PV (NODE, ACTION, NAMESPACE, POD)
 	@CONTAINER_TOOL="$(CONTAINER_TOOL)" KUBECTL="$(KUBECTL)" python3 "$(DEV_DIR)/kind_block_per_node.py" reclaim --node "$(NODE)" --action "$(ACTION)" --namespace "$(NAMESPACE)" --pod "$(POD)"
 
 dev-kind-block-fault: ## Set a private device fault (NODE, ACTION=error|hang|restore)
@@ -791,11 +791,12 @@ dev-help: ## Show dev environment help
 	@echo "  DEV_REGISTRY=local          Load directly into Kind nodes (no OLM bundle support)"
 	@echo "  DEV_REGISTRY=ttl.sh         Push to ttl.sh (default for external clusters)"
 	@echo "  SKIP_KIND=true              Use existing cluster instead of creating Kind"
-	@echo "  KIND_BLOCK_STORAGE=true     Share a disposable raw block device across 2 workers (Linux/Docker or Podman)"
+	@echo "  KIND_BLOCK_STORAGE=true     Enable a disposable Kind raw block fixture (Docker or Podman)"
 	@echo "  KIND_BLOCK_MODE=per-node    Use one private RWO Block PV per worker"
+	@echo "  KIND_BLOCK_MODE=per-node-rwx Use a separate CSI RWX Block volume per writer claim"
 	@echo "  KIND_BLOCK_MACHINE=name     Run Block fixtures in a rootful Podman Machine on macOS"
-	@echo "  KIND_BLOCK_WORKERS=3        Private worker count (at least 3)"
-	@echo "  make dev-kind-block-reclaim Prepare or reclaim a private PV (NODE, ACTION, NAMESPACE, POD)"
+	@echo "  KIND_BLOCK_WORKERS=3        Private worker count (at least 3 for RWO and 1 for RWX)"
+	@echo "  make dev-kind-block-reclaim Prepare or reclaim a private RWO PV (NODE, ACTION, NAMESPACE, POD)"
 	@echo "  make dev-kind-block-fault   Change one private device (NODE, ACTION=error|hang|restore)"
 	@echo "  KIND_BLOCK_STATE_DIR=/path  Block state and isolated kubeconfig (use same path for teardown)"
 	@echo "  SETUP_MDR_MOCK=true         Install Machine API CRDs and mock worker fixtures for MDR"
