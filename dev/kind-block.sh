@@ -10,12 +10,17 @@ kind_block_settings() {
     case "$KIND_BLOCK_MODE" in
         shared)
             [[ ! ${KIND_BLOCK_WORKERS+x} ]] || {
-                echo "KIND_BLOCK_WORKERS requires KIND_BLOCK_MODE=per-node." >&2; return 1;
+                echo "KIND_BLOCK_WORKERS requires a per-node Block mode." >&2; return 1;
             }
             ;;
         per-node)
             [[ ${KIND_BLOCK_WORKERS-3} =~ ^0*([3-9]|[1-9][0-9]+)$ ]] || {
                 echo "KIND_BLOCK_WORKERS must be an integer of at least 3." >&2; return 1;
+            }
+            ;;
+        per-node-rwx)
+            [[ ${KIND_BLOCK_WORKERS-3} =~ ^0*[1-9][0-9]*$ ]] || {
+                echo "KIND_BLOCK_WORKERS must be a positive integer." >&2; return 1;
             }
             ;;
         *) echo "Unknown KIND_BLOCK_MODE: $KIND_BLOCK_MODE" >&2; return 1 ;;
@@ -74,7 +79,7 @@ kind_block_check_host() {
 }
 
 kind_block_prepare() {
-    if [[ "$KIND_BLOCK_MODE" == per-node ]]; then
+    if [[ "$KIND_BLOCK_MODE" == per-node* ]]; then
         python3 "$SCRIPT_DIR/kind_block_per_node.py" allocate
         KIND_CONFIG="$KIND_BLOCK_STATE_DIR/kind.yaml"
         return
@@ -132,7 +137,7 @@ EOF
 }
 
 kind_block_install() {
-    if [[ "$KIND_BLOCK_MODE" == per-node ]]; then
+    if [[ "$KIND_BLOCK_MODE" == per-node* ]]; then
         python3 "$SCRIPT_DIR/kind_block_per_node.py" install
         return
     fi

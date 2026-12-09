@@ -8,9 +8,10 @@ For shared or private raw Block devices on Kind, see [Kind block storage](../dev
 Block devices require `KIND_BLOCK_STORAGE=true`.
 The default mode shares one device across two workers.
 `KIND_BLOCK_MODE=per-node` provides separate RWO Block devices for at least three workers.
-Private mode requires Linux and a local rootful engine.
-On macOS, both Block modes run inside a rootful Podman Machine through the shared setup scripts.
-Replacement Pods require explicit PV reclamation.
+RWO replacement Pods require explicit PV reclamation.
+`KIND_BLOCK_MODE=per-node-rwx` uses CSI to provide separate RWX Block volumes with automatic claim replacement.
+Private modes require Linux and a local rootful engine.
+On macOS, the shared setup scripts run the Block fixtures inside a rootful Podman Machine.
 
 ```bash
 # One-time: add the dev environment snippet to your operator's Makefile
@@ -165,6 +166,8 @@ All `dev-*` targets are now available.
 - **cert-manager** (required for operator webhook TLS certificates)
 - **inotify limits** increased automatically when running as root
 - **OLM** (if operator-sdk is available; uses `operator-sdk olm install` which installs OLM v0 — OLM v1 requires separate setup)
+
+On macOS, the Block fixture wrapper installs Operator SDK in Podman Machine when setup includes OLM.
 
 ### Optional add-ons (via environment variables)
 
@@ -323,9 +326,9 @@ commands to run instead of executing them directly (safety first). Set
 |----------|---------|-------------|
 | `KIND_HA` | `false` | Set to `true` for HA cluster (3 CP + 3 workers, for SNR CP testing) |
 | `KIND_BLOCK_STORAGE` | `false` | Enable disposable Block devices for Kind. |
-| `KIND_BLOCK_MODE` | `shared` | Select shared RWX Block storage or private `per-node` RWO Block storage. |
+| `KIND_BLOCK_MODE` | `shared` | Select `shared` RWX, private `per-node` RWO, or private `per-node-rwx` CSI Block storage. |
 | `KIND_BLOCK_MACHINE` | Selected automatically when unambiguous | Podman Machine for Block fixtures on macOS. The wrapper installs missing guest tools and provides a host kubeconfig. |
-| `KIND_BLOCK_WORKERS` | `3` in private mode | Private worker count, at least three. Shared mode rejects this setting. HA preserves the requested private count. |
+| `KIND_BLOCK_WORKERS` | `3` in private mode | Private worker count. The minimum is three for `per-node` and one for `per-node-rwx`. HA preserves the requested count. |
 | `KIND_BLOCK_STATE_DIR` | `$XDG_STATE_HOME/medik8s/kind-block/<cluster>` | Absolute fixture directory. The default base is `$HOME/.local/state` when `XDG_STATE_HOME` is absent. Use the same directory for all fixture commands. |
 | `SKIP_KIND` | `false` | Set to `true` to skip Kind creation (external cluster) |
 | `DEV_REGISTRY` | `registry` (Kind) / `ttl.sh` (external) | Image delivery: `registry`, `local`, or `ttl.sh`. OLM bundles require a registry. |

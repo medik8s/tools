@@ -202,16 +202,16 @@ class MachineFixtureTests(unittest.TestCase):
         with patch.object(machine, "DEV", source), patch.object(fixture, "remote") as remote:
             with patch.object(fixture, "guest_command") as guest, patch.object(fixture, "connect"):
                 with patch.object(fixture, "prepare_loop_nodes") as prepare:
-                    fixture.setup(["--name", "block-test"])
+                    fixture.setup(["--name", "block-test", "--skip-olm"])
         bootstrap_call = remote.call_args_list[0]
-        self.assertEqual(bootstrap_call.args[0], ["sudo", "-n", "bash", "-s", "--", "shared"])
+        self.assertEqual(bootstrap_call.args[0], ["sudo", "-n", "bash", "-s", "--", "shared", "--skip-olm"])
         self.assertEqual(bootstrap_call.kwargs["input"], bootstrap)
         archive = next(call.kwargs["input"] for call in remote.call_args_list
                        if isinstance(call.kwargs.get("input"), bytes))
         with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
             self.assertEqual(set(bundle.getnames()), {"dev/setup.sh", "dev/kind-block-machine-tools.sh"})
             self.assertTrue(all(member.isfile() for member in bundle.getmembers()))
-        self.assertEqual(guest.call_args_list[0].args[0], ["bash", "dev/setup.sh", "--name", "block-test"])
+        self.assertEqual(guest.call_args_list[0].args[0], ["bash", "dev/setup.sh", "--name", "block-test", "--skip-olm"])
         prepare.assert_called_once()
         self.assertEqual(json.loads(fixture.record.read_text())["phase"], "Ready")
 
@@ -440,7 +440,7 @@ podman() { printf '%s\\n' "$2" >> "$LOOP_NODE_CALLS"; }
 
 
 class MachineBootstrapTests(unittest.TestCase):
-    def run_bootstrap(self, missing_kind):
+    def run_bootstrap(self, missing_kind, missing_sdk=False, skip_olm=False):
         temporary = tempfile.TemporaryDirectory(prefix="kind-block-bootstrap-test-", dir="/tmp")
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -450,7 +450,8 @@ id() { printf '0\n'; }
 mkdir() { :; }
 command() {
     if [[ "$1" == -v ]]; then
-        [[ "$2" != kind || "$MOCK_MISSING_KIND" != true ]]
+        [[ "$2" != kind || "$MOCK_MISSING_KIND" != true ]] &&
+            [[ "$2" != operator-sdk || "$MOCK_MISSING_SDK" != true ]]
     else
         builtin command "$@"
     fi
@@ -468,22 +469,28 @@ modprobe() { printf '%s\n' "$*" >> "$MOCK_MODULE_LOG"; }
 ''' + "\npython3() { " + shlex.quote(sys.executable) + ' "$@"; }\n')
         environment = {
             "BASH_ENV": str(startup), "MOCK_MISSING_KIND": str(missing_kind).lower(),
+            "MOCK_MISSING_SDK": str(missing_sdk).lower(),
             "MOCK_INSTALL_MARKER": str(root / "installed"), "MOCK_MODULE_LOG": str(root / "modules"),
         }
-        result = subprocess.run(["/bin/bash", str(DEV / "kind-block-machine-tools.sh"), "shared"],
+        args = ["/bin/bash", str(DEV / "kind-block-machine-tools.sh"), "shared"]
+        if skip_olm:
+            args.append("--skip-olm")
+        result = subprocess.run(args,
                                 env=environment, text=True, capture_output=True, timeout=10)
         return result, root
 
     def test_invalid_checksum_stops_before_install(self):
-        result, root = self.run_bootstrap(missing_kind=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Invalid download checksum", result.stderr)
-        self.assertFalse((root / "installed").exists())
-        self.assertFalse((root / "modules").exists())
+        for missing_kind in (True, False):
+            with self.subTest(tool="kind" if missing_kind else "operator-sdk"):
+                result, root = self.run_bootstrap(missing_kind, missing_sdk=not missing_kind)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Invalid download checksum", result.stderr)
+                self.assertFalse((root / "installed").exists())
+                self.assertFalse((root / "modules").exists())
 
     @unittest.skipIf(Path("/dev/loop-control").is_char_device(), "The host provides loop devices.")
     def test_missing_loop_device_has_clear_error(self):
-        result, root = self.run_bootstrap(missing_kind=False)
+        result, root = self.run_bootstrap(missing_kind=False, missing_sdk=True, skip_olm=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("guest kernel does not provide loop devices", result.stderr)
         self.assertEqual((root / "modules").read_text().strip(), "loop")

@@ -13,7 +13,7 @@ for pair in python3:python3 losetup:util-linux blockdev:util-linux modprobe:kmod
     tool=${pair%%:*}
     command -v "$tool" >/dev/null || packages+=("${pair#*:}")
 done
-if [[ "$MODE" == per-node ]] && ! command -v dmsetup >/dev/null; then
+if [[ "$MODE" == per-node* ]] && ! command -v dmsetup >/dev/null; then
     packages+=(device-mapper)
 fi
 if [[ ${#packages[@]} -gt 0 ]]; then
@@ -66,6 +66,15 @@ if ! command -v kubectl >/dev/null; then
     check_digest "$scratch/kubectl" "$digest"
     install -m 0755 "$scratch/kubectl" "$TOOLS/bin/kubectl"
 fi
+if [[ ${2:-} != --skip-olm ]] && ! command -v operator-sdk >/dev/null; then
+    release="https://github.com/operator-framework/operator-sdk/releases/download/v1.42.2"
+    name="operator-sdk_linux_$arch"
+    download "$release/checksums.txt" "$scratch/operator-sdk.sha256"
+    digest=$(awk -v name="$name" '$2 == name {print $1}' "$scratch/operator-sdk.sha256")
+    download "$release/$name" "$scratch/operator-sdk"
+    check_digest "$scratch/operator-sdk" "$digest"
+    install -m 0755 "$scratch/operator-sdk" "$TOOLS/bin/operator-sdk"
+fi
 if ! command -v go >/dev/null; then
     name="go1.26.0.linux-$arch.tar.gz"
     download "https://go.dev/dl/?mode=json&include=all" "$scratch/go.json"
@@ -90,7 +99,7 @@ if host["security"]["rootless"] or host["serviceIsRemote"]:
 '
 modprobe loop
 [[ -c /dev/loop-control ]] || { echo "The guest kernel does not provide loop devices." >&2; exit 1; }
-if [[ "$MODE" == per-node ]]; then
+if [[ "$MODE" == per-node* ]]; then
     modprobe dm_mod
     targets=$(dmsetup targets)
     for target in linear error; do

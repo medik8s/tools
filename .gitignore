@@ -1,3 +1,7 @@
+.graphifyignore
+graphify-out/
+AGENTS.override.md
+.DS_Store
 .codex/
 .vscode/
 bin

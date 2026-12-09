@@ -57,14 +57,16 @@ class MachineFixture:
         self.mode = os.environ.get("KIND_BLOCK_MODE", "shared")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", self.cluster):
             raise MachineError("Invalid Kind cluster name.")
-        if self.mode not in ("shared", "per-node"):
-            raise MachineError("Use KIND_BLOCK_MODE=shared or per-node.")
+        if self.mode not in ("shared", "per-node", "per-node-rwx"):
+            raise MachineError("Use KIND_BLOCK_MODE=shared, per-node, or per-node-rwx.")
         workers = os.environ.get("KIND_BLOCK_WORKERS")
         if self.mode == "shared" and workers is not None:
             raise MachineError("KIND_BLOCK_WORKERS requires KIND_BLOCK_MODE=per-node.")
         count = "3" if workers is None else workers
         if self.mode == "per-node" and (not re.fullmatch(r"[0-9]+", count) or int(count) < 3):
             raise MachineError("KIND_BLOCK_WORKERS must be an integer of at least 3.")
+        if self.mode == "per-node-rwx" and (not re.fullmatch(r"[0-9]+", count) or int(count) < 1):
+            raise MachineError("KIND_BLOCK_WORKERS must be a positive integer.")
         if os.environ.get("CONTAINER_TOOL", "podman") != "podman":
             raise MachineError("The macOS Block wrapper requires CONTAINER_TOOL=podman.")
         if os.environ.get("SKIP_KIND") == "true":
@@ -175,7 +177,10 @@ class MachineFixture:
         }
         self.save()
         try:
-            self.remote(["sudo", "-n", "bash", "-s", "--", self.mode],
+            bootstrap = ["sudo", "-n", "bash", "-s", "--", self.mode]
+            if "--skip-olm" in args:
+                bootstrap.append("--skip-olm")
+            self.remote(bootstrap,
                         input=(DEV / "kind-block-machine-tools.sh").read_text(), timeout=900, capture=False)
             source = self.guest + "/source"
             self.remote(["sudo", "-n", "mkdir", "-p", source])
@@ -314,7 +319,7 @@ done
             if not args:
                 raise MachineError("Specify a command after exec --.")
             self.guest_command(args, timeout=1500, capture=False)
-        elif self.mode == "per-node":
+        elif self.mode in ("per-node", "per-node-rwx"):
             self.guest_command(["python3", "dev/kind_block_per_node.py", action, *args],
                                timeout=180, capture=False)
         elif action == "verify-clean":

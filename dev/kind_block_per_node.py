@@ -83,6 +83,8 @@ def write_json(path, value):
 
 
 class Fixture:
+    mode = "per-node"
+
     def __init__(self, directory=None, runner=None):
         self.cluster = os.environ.get("MEDIK8S_CLUSTER_NAME", "medik8s-dev")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", self.cluster):
@@ -202,6 +204,7 @@ class Fixture:
 
     def load(self):
         self.state = read_json(self.directory / "fixture.json")
+        self.require(self.state.get("mode", "per-node") == self.mode, "The recorded Block fixture mode differs.")
         self.require(self.state["cluster"] == self.cluster and self.state["tool"] == self.tool and
                      self.state["endpoint"] == self.endpoint, "Fixture cluster or endpoint mismatch.")
         self.require(re.fullmatch(r"[0-9a-f]{32}", self.state["id"]), "Invalid fixture identifier.")
@@ -284,23 +287,27 @@ class Fixture:
             self.run(self.tool, "exec", worker["container_id"], "test", "-b", DEVICE)
         return mapping
 
-    def allocate(self):
+    def begin_allocation(self):
         self.require(not (self.directory / "owned").exists() and
                      not (self.directory / "owned").is_symlink(), "An unfinished private fixture exists.")
-        raw_count = os.environ.get("KIND_BLOCK_WORKERS", "3")
-        self.require(re.fullmatch(r"[0-9]+", raw_count) and int(raw_count) >= 3,
-                     "KIND_BLOCK_WORKERS must be an integer of at least 3.")
         targets = self.privileged("dmsetup", "targets")
         self.require(all(re.search(rf"(?m)^\s*{target}\s", targets) for target in ("linear", "error")),
                      "Device-mapper linear and error targets are required.")
-        self.require(not self.run("kind", "get", "clusters").splitlines().count(self.cluster),
+        self.require(self.cluster not in self.run("kind", "get", "clusters").splitlines(),
                      "This Kind cluster already exists.")
         identifier = uuid.uuid4().hex
         self.state = {"id": identifier, "cluster": self.cluster, "endpoint": self.endpoint,
-                      "tool": self.tool, "phase": "Allocating", "workers": []}
+                      "tool": self.tool, "mode": self.mode, "phase": "Allocating", "workers": []}
         safe_path(self.directory / "owned").write_text(identifier + "\n")
         self.save()
         write_json(self.lease / "fixture.json", {"directory": str(self.directory), "id": identifier})
+
+    def allocate(self):
+        raw_count = os.environ.get("KIND_BLOCK_WORKERS", "3")
+        self.require(re.fullmatch(r"[0-9]+", raw_count) and int(raw_count) >= 3,
+                     "KIND_BLOCK_WORKERS must be an integer of at least 3.")
+        self.begin_allocation()
+        identifier = self.state["id"]
         safe_path(self.directory / "devices").mkdir(exist_ok=True)
         for index in range(1, int(raw_count) + 1):
             node = f"{self.cluster}-worker" + (str(index) if index > 1 else "")
@@ -333,9 +340,7 @@ class Fixture:
 
     def generate_config(self):
         nodes = [{"role": "control-plane"} for _ in range(3 if os.environ.get("KIND_HA") == "true" else 1)]
-        for worker in self.state["workers"]:
-            nodes.append({"role": "worker", "labels": {LABEL: self.state["id"], "medik8s.io/kind-block": "true"},
-                          "extraMounts": [{"hostPath": f"/dev/mapper/{worker['map']}", "containerPath": DEVICE}]})
+        nodes.extend(self.worker_config(worker) for worker in self.state["workers"])
         config = {"kind": "Cluster", "apiVersion": "kind.x-k8s.io/v1alpha4", "nodes": nodes,
                   "networking": {"podSubnet": os.environ.get("KIND_POD_SUBNET", "10.244.0.0/16"),
                                  "serviceSubnet": os.environ.get("KIND_SERVICE_SUBNET", "10.96.0.0/16")},
@@ -343,8 +348,11 @@ class Fixture:
                                               '  config_path = "/etc/containerd/certs.d"']}
         write_json(self.directory / "kind.yaml", config)
 
-    def install(self):
-        self.load()
+    def worker_config(self, worker):
+        return {"role": "worker", "labels": {LABEL: self.state["id"], "medik8s.io/kind-block": "true"},
+                "extraMounts": [{"hostPath": f"/dev/mapper/{worker['map']}", "containerPath": DEVICE}]}
+
+    def record_workers(self):
         self.require(self.kube("config", "current-context") == f"kind-{self.cluster}", "Unexpected Kubernetes context.")
         nodes = json.loads(self.kube("get", "nodes", "-l", f"{LABEL}={self.state['id']}", "-o", "json"))["items"]
         self.require({n["metadata"]["name"] for n in nodes} == {w["node"] for w in self.state["workers"]},
@@ -354,6 +362,11 @@ class Fixture:
             worker.update(node_uid=node["metadata"]["uid"], hostname=node["metadata"]["labels"]["kubernetes.io/hostname"],
                           container_id=json.loads(self.run(self.tool, "inspect", worker["node"]))[0]["Id"])
             self.save()
+
+    def install(self):
+        self.load()
+        self.record_workers()
+        for worker in self.state["workers"]:
             self.validate_worker(worker)
         self.prepare_loop_nodes()
         manifests = [{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
@@ -613,32 +626,7 @@ done
         for worker in self.state["workers"]:
             if self.mapping(worker):
                 self.change_mapping(worker, "restore")
-        containers = self.run(self.tool, "ps", "-aq", "--filter", f"label=io.x-k8s.kind.cluster={self.cluster}")
-        if containers:
-            for identity in containers.splitlines():
-                container = json.loads(self.run(self.tool, "inspect", identity))[0]
-                self.require(container["Config"]["Labels"].get("io.x-k8s.kind.cluster") == self.cluster,
-                             "Unexpected cluster container during teardown.")
-                name = container["Name"].lstrip("/")
-                recorded = next((w for w in self.state["workers"] if w["node"] == name), None)
-                if recorded:
-                    if recorded.get("container_id"):
-                        self.require(recorded["container_id"] == container["Id"], "The node container changed.")
-                    mounts = [m for m in container["Mounts"] if m["Destination"] == DEVICE]
-                    self.require(len(mounts) == 1 and mounts[0]["Source"] == f"/dev/mapper/{recorded['map']}",
-                                 "The worker mount does not belong to this fixture.")
-                else:
-                    self.require(name == self.cluster + "-control-plane" or
-                                 name in (self.cluster + "-control-plane2", self.cluster + "-control-plane3"),
-                                 "An unknown container uses this cluster name.")
-            try:
-                self.require(self.kube("config", "current-context") == f"kind-{self.cluster}", "Unexpected Kubernetes context.")
-                self.kube("delete", "pods", "-A", "-l", f"{LABEL}={self.state['id']}", "--wait=false")
-            except FixtureError as error:
-                print(f"Consumer deletion failed. Kind node removal will stop consumers: {error}", file=sys.stderr)
-            self.run("kind", "delete", "cluster", "--name", self.cluster, timeout=120)
-        self.require(not self.run(self.tool, "ps", "-aq", "--filter", f"label=io.x-k8s.kind.cluster={self.cluster}"),
-                     "Kind nodes remain. Devices and backing images remain available for retry.")
+        self.remove_nodes()
         failures = []
         for worker in self.state["workers"]:
             try:
@@ -665,6 +653,37 @@ done
         self.state["phase"] = "Cleaned"
         self.save()
         self.finish_cleanup()
+
+    def validate_node_mount(self, worker, container):
+        mounts = [m for m in container["Mounts"] if m["Destination"] == DEVICE]
+        self.require(len(mounts) == 1 and mounts[0]["Source"] == f"/dev/mapper/{worker['map']}",
+                     "The worker mount does not belong to this fixture.")
+
+    def remove_nodes(self):
+        containers = self.run(self.tool, "ps", "-aq", "--filter", f"label=io.x-k8s.kind.cluster={self.cluster}")
+        if containers:
+            for identity in containers.splitlines():
+                container = json.loads(self.run(self.tool, "inspect", identity))[0]
+                self.require(container["Config"]["Labels"].get("io.x-k8s.kind.cluster") == self.cluster,
+                             "Unexpected cluster container during teardown.")
+                name = container["Name"].lstrip("/")
+                recorded = next((w for w in self.state["workers"] if w["node"] == name), None)
+                if recorded:
+                    if recorded.get("container_id"):
+                        self.require(recorded["container_id"] == container["Id"], "The node container changed.")
+                    self.validate_node_mount(recorded, container)
+                else:
+                    self.require(name == self.cluster + "-control-plane" or
+                                 name in (self.cluster + "-control-plane2", self.cluster + "-control-plane3"),
+                                 "An unknown container uses this cluster name.")
+            try:
+                self.require(self.kube("config", "current-context") == f"kind-{self.cluster}", "Unexpected Kubernetes context.")
+                self.kube("delete", "pods", "-A", "-l", f"{LABEL}={self.state['id']}", "--wait=false")
+            except FixtureError as error:
+                print(f"Consumer deletion failed. Kind node removal will stop consumers: {error}", file=sys.stderr)
+            self.run("kind", "delete", "cluster", "--name", self.cluster, timeout=120)
+        self.require(not self.run(self.tool, "ps", "-aq", "--filter", f"label=io.x-k8s.kind.cluster={self.cluster}"),
+                     "Kind nodes remain. Devices and backing images remain available for retry.")
 
     def finish_cleanup(self):
         owned = safe_path(self.directory / "owned")
@@ -716,6 +735,113 @@ done
             raise
 
 
+
+class RWXFixture(Fixture):
+    mode = "per-node-rwx"
+
+    def __init__(self):
+        super().__init__()
+        self.devices = self.directory / "csi-devices"
+        self.build = self.directory / "csi-build"
+        self.binary = self.build / "kind-block-csi"
+
+    def allocate(self):
+        raw_count = os.environ.get("KIND_BLOCK_WORKERS", "3")
+        self.require(re.fullmatch(r"[0-9]+", raw_count) and int(raw_count) >= 1,
+                     "KIND_BLOCK_WORKERS must be a positive integer.")
+        self.begin_allocation()
+        self.state["workers"] = [
+            {"index": index, "node": f"{self.cluster}-worker" + (str(index) if index > 1 else "")}
+            for index in range(1, int(raw_count) + 1)
+        ]
+        self.save()
+        safe_path(self.devices).mkdir()
+        self.generate_config()
+        self.state["phase"] = "Allocated"
+        self.save()
+
+    def worker_config(self, worker):
+        return {"role": "worker", "labels": {LABEL: self.state["id"],
+                "topology.kubernetes.io/region": "kind",
+                "topology.kubernetes.io/zone": f"kind-{worker['index']}"},
+                "extraMounts": [{"hostPath": str(self.devices), "containerPath": str(self.devices)}]}
+
+    def validate_node_mount(self, worker, container):
+        mounts = [m for m in container["Mounts"] if m["Destination"] == str(self.devices)]
+        self.require(len(mounts) == 1 and mounts[0]["Source"] == str(self.devices),
+                     "The CSI device directory does not belong to this fixture.")
+
+    def image(self):
+        return f"localhost/medik8s-kind-block-csi:{self.state['id']}"
+
+    def install(self):
+        self.load()
+        self.record_workers()
+        self.prepare_loop_nodes()
+        safe_path(self.build).mkdir()
+        source = DEV / "kind-block-csi"
+        self.run("env", "CGO_ENABLED=0", "go", "-C", str(source), "build",
+                 "-mod=readonly", "-o", str(self.binary), ".", timeout=180)
+        self.run(self.tool, "build", "--file", str(source / "Dockerfile"),
+                 "--tag", self.image(), str(self.build), timeout=240)
+        self.run("kind", "load", "docker-image", "--name", self.cluster, self.image(), timeout=180)
+        manifest = (source / "driver.yaml").read_text()
+        manifest = (manifest.replace("@IMAGE@", self.image()).replace("@FIXTURE@", self.state["id"])
+                    .replace("@DIRECTORY@", json.dumps(str(self.devices))))
+        self.kube("create", "-f", "-", input=manifest)
+        for resource in ("daemonset/node", "deployment/controller"):
+            self.kube("-n", "kind-block-csi", "rollout", "status", resource,
+                      "--request-timeout=190s", "--timeout=180s", timeout=195)
+        self.state["phase"] = "Ready"
+        self.save()
+
+    def device_action(self, action, writer=""):
+        args = ["--reference-helper", str(DEV / "kind_block_references.py")] if action == "cleanup" else []
+        self.privileged(str(safe_path(self.binary)), "--dir", str(safe_path(self.devices)), "--id", self.state["id"],
+                        "--action", action, "--writer", writer, *args, timeout=120)
+
+    def fault(self, node, action):
+        self.load()
+        self.worker(node)
+        self.require(action in ("error", "hang", "restore"), "Unknown fault action.")
+        self.device_action(action, node)
+
+    def reclaim(self, *args):
+        raise FixtureError("The RWX fixture provisions a new volume for each replacement claim.")
+
+    def teardown(self):
+        if not (self.directory / "fixture.json").exists():
+            self.require(not (self.directory / "owned").exists(), "An unknown fixture owns this directory.")
+            return
+        self.load()
+        if self.state["phase"] != "Cleaned":
+            if self.binary.exists() and self.devices.exists():
+                self.device_action("restore")
+            self.remove_nodes()
+            if self.devices.exists():
+                if self.binary.exists():
+                    self.device_action("cleanup")
+                for file in self.devices.glob("pvc-*.json.tmp"):
+                    file.unlink()
+                (self.devices / "devices.lock").unlink(missing_ok=True)
+                self.devices.rmdir()
+            if self.run(self.tool, "image", "inspect", self.image(), check=False):
+                self.run(self.tool, "image", "rm", self.image())
+            self.binary.unlink(missing_ok=True)
+            if self.build.exists():
+                self.build.rmdir()
+            self.state["phase"] = "Cleaned"
+            self.save()
+        self.finish_cleanup()
+
+    def verify_resources_absent(self):
+        self.require(not self.run(self.tool, "ps", "-aq", "--filter", f"label=io.x-k8s.kind.cluster={self.cluster}"),
+                     "Kind nodes remain.")
+        self.require(not self.devices.exists(), "The CSI device directory remains.")
+        output = self.privileged("dmsetup", "info", "--columns", "--noheadings", "-o", "uuid")
+        self.require(f"medik8s-{self.state['id']}-" not in output, "A CSI device mapping remains.")
+
+
 def main():
     if command(["uname", "-s"]) == "Darwin":
         from kind_block_machine import main as machine_main
@@ -734,7 +860,7 @@ def main():
     parser.add_argument("--pod")
     parser.add_argument("--action")
     args, rest = parser.parse_known_args()
-    fixture = Fixture()
+    fixture = RWXFixture() if os.environ.get("KIND_BLOCK_MODE") == "per-node-rwx" else Fixture()
     try:
         if args.command in ("fault", "reclaim"):
             fixture.deadline = time.monotonic() + (10 if args.command == "fault" else 120)

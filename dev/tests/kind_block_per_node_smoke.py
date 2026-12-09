@@ -235,6 +235,13 @@ class PrivateBlockSmoke:
             devices = json.loads(output)["loopdevices"]
             assert len(devices) == 1 and devices[0]["dio"] in (True, 1, "1"), "Loop direct I/O is disabled"
             assert devices[0]["back-file"] == worker["image"], "Loop backing file changed"
+        self.start_writers(workers)
+        self.healthy_io(workers, "initial")
+        self.check_faults(workers)
+        self.check_replacement(workers[0])
+        self.kube("delete", "namespace", self.namespace, "--wait=true", "--timeout=90s", timeout=100)
+
+    def start_writers(self, workers):
         self.apply({"apiVersion": "v1", "kind": "Namespace", "metadata": {
             "name": self.namespace, "labels": {LABEL: self.state["id"], "pod-security.kubernetes.io/enforce": "privileged"},
         }})
@@ -248,10 +255,6 @@ class PrivateBlockSmoke:
             self.bindings[worker["node"]] = self.check_binding(worker, name)
         for index in (0, 1):
             assert len({value[index] for value in self.bindings.values()}) == len(workers), "Consumer UIDs are not distinct"
-        self.healthy_io(workers, "initial")
-        self.check_faults(workers)
-        self.check_replacement(workers[0])
-        self.kube("delete", "namespace", self.namespace, "--wait=true", "--timeout=90s", timeout=100)
 
     def diagnostics(self):
         for name, args in {
@@ -266,8 +269,100 @@ class PrivateBlockSmoke:
                 (self.artifacts / name).write_text(str(error))
 
 
+class RWXBlockSmoke(PrivateBlockSmoke):
+    driver = "kind-block.medik8s.io"
+
+    def pod(self, worker, name):
+        pod = super().pod(worker, name)
+        claim = pod["spec"]["volumes"][0]["ephemeral"]["volumeClaimTemplate"]["spec"]
+        claim.update(accessModes=["ReadWriteMany"], storageClassName="medik8s-kind-block-per-node-rwx")
+        return pod
+
+    def check_binding(self, worker, name):
+        pod = self.get("pod", name)
+        claim = self.get("pvc", f"{name}-probe")
+        pv = self.get("pv", claim["spec"]["volumeName"], namespaced=False)
+        assert pod["spec"]["nodeName"] == worker["node"], "Writer scheduled on the wrong worker"
+        owner = next(ref for ref in claim["metadata"]["ownerReferences"] if ref.get("controller"))
+        assert owner["kind"] == "Pod" and owner["uid"] == pod["metadata"]["uid"]
+        assert claim["status"]["phase"] == "Bound"
+        assert pv["spec"]["claimRef"]["uid"] == claim["metadata"]["uid"]
+        assert pv["spec"]["volumeMode"] == claim["spec"]["volumeMode"] == "Block"
+        assert pv["spec"]["accessModes"] == claim["spec"]["accessModes"] == ["ReadWriteMany"]
+        assert pv["spec"]["csi"]["driver"] == self.driver
+        result = {"pod": pod, "pvc": claim, "pv": pv}
+        (self.artifacts / f"{name}-binding.json").write_text(json.dumps(result, indent=2))
+        return pod["metadata"]["uid"], claim["metadata"]["uid"], pv["metadata"]["uid"]
+
+    def consumer(self, worker, name, claim, read_only):
+        pod = self.pod(worker, name)
+        pod["spec"]["volumes"] = [
+            {"name": "probe", "persistentVolumeClaim": {"claimName": claim, "readOnly": read_only}},
+        ]
+        container = pod["spec"]["containers"][0]
+        del container["volumeMounts"]
+        container["securityContext"] = {
+            "allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]},
+            "seccompProfile": {"type": "RuntimeDefault"},
+        }
+        self.apply(pod)
+
+    def check_reader(self, reader, worker):
+        result = self.exec(reader, "dd", f"if={DEVICE}", "bs=4096", "count=1",
+                           "skip=1", "iflag=direct", "status=none")
+        assert result.stdout == self.tokens[worker["node"]].ljust(4096), "Reader did not see the writer's data"
+
+    def delete_pod(self, name):
+        self.kube("delete", "pod", name, "-n", self.namespace, "--timeout=60s", timeout=70)
+
+    def check_replacement(self, worker, remote):
+        old = self.pods[worker["node"]]
+        old_claim = f"{old}-probe"
+        old_pv = self.get("pvc", old_claim)["spec"]["volumeName"]
+        reader = "read-only-consumer"
+        self.consumer(remote, reader, old_claim, True)
+        self.ready(reader)
+        self.check_reader(reader, worker)
+        read_write_open = self.exec(reader, "sh", "-c", f"exec 3<> {DEVICE}", check=False)
+        assert read_write_open.returncode and any(
+            message in read_write_open.stderr.lower() for message in ("permission denied", "not permitted", "read-only")
+        ), "Reader device allowed a writable open"
+        if worker != remote:
+            other_writer = "unrelated-writer"
+            self.consumer(remote, other_writer, old_claim, False)
+            self.wait("the driver refuses a second writer", lambda: "only the selected worker" in self.kube(
+                "get", "events", "-n", self.namespace, "--field-selector", f"involvedObject.name={other_writer}",
+                "-o", "json").stdout)
+            self.delete_pod(other_writer)
+        self.write(worker, "last-write")
+        self.check_reader(reader, worker)
+
+        self.delete_pod(old)
+        replacement = f"{old}-replacement"
+        self.apply(self.pod(worker, replacement))
+        self.ready(replacement)
+        current = self.check_binding(worker, replacement)
+        assert all(a != b for a, b in zip(self.bindings[worker["node"]], current)), "Replacement reused an identity"
+        self.check_reader(reader, worker)
+        self.pods[worker["node"]] = replacement
+        self.write(worker, "replacement-write")
+        self.check_reads([worker])
+        self.delete_pod(reader)
+        self.wait("the old provisioned volume is deleted", lambda: not self.kube(
+            "get", "pv", old_pv, "--ignore-not-found", "-o", "name").stdout)
+
+    def exercise(self):
+        workers = self.state["workers"]
+        self.start_writers(workers)
+        assert len({value[2] for value in self.bindings.values()}) == len(workers), "Writers share a volume"
+        self.healthy_io(workers, "initial")
+        self.check_faults(workers)
+        self.check_replacement(workers[0], workers[-1])
+        self.kube("delete", "namespace", self.namespace, "--wait=true", "--timeout=90s", timeout=100)
+
+
 def main():
-    smoke = PrivateBlockSmoke()
+    smoke = RWXBlockSmoke() if os.environ.get("KIND_BLOCK_MODE") == "per-node-rwx" else PrivateBlockSmoke()
     try:
         smoke.exercise()
     finally:

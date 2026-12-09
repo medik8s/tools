@@ -19,7 +19,7 @@ jobs:
       MEDIK8S_CLUSTER_NAME: private-block-ci
       CONTAINER_TOOL: docker
       KIND_BLOCK_STORAGE: "true"
-      KIND_BLOCK_MODE: per-node
+      KIND_BLOCK_MODE: per-node-rwx
       KIND_BLOCK_WORKERS: "3"
       KIND_BLOCK_STATE_DIR: /tmp/medik8s-private-block-ci
       KIND_BLOCK_SMOKE_ARTIFACTS: /tmp/medik8s-private-block-artifacts
@@ -38,6 +38,12 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: dev/kind-block-csi/go.mod
+          cache-dependency-path: dev/kind-block-csi/go.sum
+
       - name: Prepare Linux block devices
         run: |
           sudo apt-get update
@@ -54,7 +60,7 @@ jobs:
       - name: Create private block fixture
         run: make dev-setup
 
-      - name: Check private binding, I/O, faults, and replacement
+      - name: Check RWX binding, remote reads, faults, and replacement
         run: python3 dev/tests/kind_block_per_node_smoke.py
 
       - name: Collect fixture diagnostics
@@ -70,7 +76,11 @@ jobs:
           artifacts = Path(os.environ["KIND_BLOCK_SMOKE_ARTIFACTS"])
           state = Path(os.environ["KIND_BLOCK_STATE_DIR"])
           if state.exists():
-              shutil.copytree(state, artifacts / "before-teardown", ignore=shutil.ignore_patterns("*.img", "kubeconfig"), dirs_exist_ok=True)
+              shutil.copytree(
+                  state, artifacts / "before-teardown",
+                  ignore=shutil.ignore_patterns("*.img", "kubeconfig", "kind-block-csi", "devices.lock"),
+                  dirs_exist_ok=True,
+              )
           commands = {
               "devices.txt": ["sudo", "-n", "dmsetup", "info", "-c"],
               "tables.txt": ["sudo", "-n", "dmsetup", "table"],
@@ -107,7 +117,11 @@ jobs:
 
           state = Path(os.environ["KIND_BLOCK_STATE_DIR"])
           if state.exists():
-              shutil.copytree(state, Path(os.environ["KIND_BLOCK_SMOKE_ARTIFACTS"]) / "after-teardown", ignore=shutil.ignore_patterns("*.img", "kubeconfig"), dirs_exist_ok=True)
+              shutil.copytree(
+                  state, Path(os.environ["KIND_BLOCK_SMOKE_ARTIFACTS"]) / "after-teardown",
+                  ignore=shutil.ignore_patterns("*.img", "kubeconfig", "kind-block-csi", "devices.lock"),
+                  dirs_exist_ok=True,
+              )
           PY
 
       - name: Upload diagnostics

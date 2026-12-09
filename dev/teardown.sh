@@ -32,7 +32,7 @@ done
 if [ "${KIND_BLOCK_STORAGE:-false}" = true ]; then
     source "${SCRIPT_DIR}/kind-block.sh"
     kind_block_settings
-    if [[ "$KIND_BLOCK_MODE" == per-node ]]; then
+    if [[ "$KIND_BLOCK_MODE" == per-node* ]]; then
         export MEDIK8S_CLUSTER_NAME="$CLUSTER_NAME" CONTAINER_TOOL KUBECTL
         python3 "$SCRIPT_DIR/kind_block_per_node.py" teardown
         if [[ "${KEEP_REGISTRY:-false}" != true ]] && ${CONTAINER_TOOL} inspect "${REG_NAME}" &>/dev/null; then
@@ -60,7 +60,7 @@ fi
 
 export KIND_EXPERIMENTAL_PROVIDER="${CONTAINER_TOOL}"
 
-if kind get clusters 2>/dev/null | grep -q "^${CLUSTER_NAME}$"; then
+if kind get clusters 2>/dev/null | grep "^${CLUSTER_NAME}$" >/dev/null; then
     echo "=== Deleting Kind cluster '${CLUSTER_NAME}' ==="
 
     # Dynamically unmount all active NFS, CSI, and volume mounts listed in /proc/mounts

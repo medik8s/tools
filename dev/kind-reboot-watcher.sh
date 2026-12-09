@@ -276,7 +276,7 @@ wait_for_fencing() {
 
 while true; do
     # Check cluster still exists
-    if ! KIND_EXPERIMENTAL_PROVIDER="${CONTAINER_TOOL}" kind get clusters 2>/dev/null | grep -q "^${CLUSTER_NAME}$"; then
+    if ! KIND_EXPERIMENTAL_PROVIDER="${CONTAINER_TOOL}" kind get clusters 2>/dev/null | grep "^${CLUSTER_NAME}$" >/dev/null; then
         log "cluster '${CLUSTER_NAME}' gone, exiting."
         exit 0
     fi
@@ -289,7 +289,7 @@ while true; do
 
     for node in $WORKERS; do
         # Skip nodes already being rebooted
-        if echo " $REBOOTING " | grep -qF " $node "; then
+        if grep -qF " $node " <<< " $REBOOTING "; then
             # Check if reboot completed (node Ready again)
             if { [ "$MODE" = "sbr" ] && is_sbr_node_recovered "$node"; } || \
                { [ "$MODE" = "snr" ] && is_node_ready "$node"; }; then

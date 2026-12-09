@@ -62,7 +62,7 @@ fi
 # SelfNodeRemediation
 if ${KUBECTL} get crd selfnoderemediations.self-node-remediation.medik8s.io >/dev/null 2>&1; then
     echo "--- SelfNodeRemediation ---"
-    if ${KUBECTL} get selfnoderemediation -A --no-headers 2>/dev/null | grep -q .; then
+    if ${KUBECTL} get selfnoderemediation -A --no-headers 2>/dev/null | grep . >/dev/null; then
         ${KUBECTL} get selfnoderemediation -A \
             -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STARTED:.status.startTime,PHASE:.status.phase \
             2>/dev/null
@@ -97,7 +97,7 @@ fi
 # StorageBasedRemediation
 if ${KUBECTL} get crd storagebasedremediations.storage-based-remediation.medik8s.io >/dev/null 2>&1; then
     echo "--- StorageBasedRemediation ---"
-    if ${KUBECTL} get storagebasedremediation -A --no-headers 2>/dev/null | grep -q .; then
+    if ${KUBECTL} get storagebasedremediation -A --no-headers 2>/dev/null | grep . >/dev/null; then
         ${KUBECTL} get storagebasedremediation -A 2>/dev/null | head -10
     else
         echo "  (none)"
@@ -123,7 +123,7 @@ fi
 # Leases
 if ${KUBECTL} get namespace medik8s-leases >/dev/null 2>&1; then
     echo "--- Leases (medik8s-leases) ---"
-    if ${KUBECTL} get leases -n medik8s-leases --no-headers 2>/dev/null | grep -q .; then
+    if ${KUBECTL} get leases -n medik8s-leases --no-headers 2>/dev/null | grep . >/dev/null; then
         ${KUBECTL} get leases -n medik8s-leases 2>/dev/null
     else
         echo "  (none)"

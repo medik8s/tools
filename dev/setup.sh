@@ -89,9 +89,9 @@ while [[ $# -gt 0 ]]; do
             echo "  SKIP_KIND                 Set to 'true' to skip Kind cluster creation"
             echo "  SKIP_REGISTRY             Set to 'true' to skip local registry creation"
             echo "  KIND_HA                   Set to 'true' for HA config (3 CP + 3 workers)"
-            echo "  KIND_BLOCK_STORAGE        Share a disposable raw block device across 2 workers (Linux/Docker or Podman)"
-            echo "  KIND_BLOCK_MODE           shared (default) or per-node (rootful Linux or macOS Podman Machine)"
-            echo "  KIND_BLOCK_WORKERS        Private worker count, at least 3 (default: 3)"
+            echo "  KIND_BLOCK_STORAGE        Enable a disposable Kind raw block fixture (Docker or Podman)"
+            echo "  KIND_BLOCK_MODE           shared (default), per-node (RWO), or per-node-rwx (CSI)"
+            echo "  KIND_BLOCK_WORKERS        Private worker count (default: 3, minimum: 3 for RWO and 1 for RWX)"
             echo "  KIND_BLOCK_MACHINE        Rootful Podman Machine for Block fixtures on macOS"
             echo "  KIND_BLOCK_STATE_DIR      Absolute directory for block state and isolated kubeconfig"
             exit 0
@@ -128,7 +128,7 @@ if [ "${KIND_BLOCK_STORAGE}" = true ]; then
     source "${SCRIPT_DIR}/kind-block.sh"
     kind_block_settings
     export MEDIK8S_CLUSTER_NAME="$CLUSTER_NAME" KIND_HA CONTAINER_TOOL KUBECTL
-    if [[ "$KIND_BLOCK_MODE" == per-node && -z "${_MEDIK8S_KIND_BLOCK_SESSION:-}" ]]; then
+    if [[ "$KIND_BLOCK_MODE" == per-node* && -z "${_MEDIK8S_KIND_BLOCK_SESSION:-}" ]]; then
         exec python3 "$SCRIPT_DIR/kind_block_per_node.py" setup -- "${SETUP_ARGS[@]}"
     fi
     kind_block_state
@@ -285,7 +285,7 @@ json.dump(d,sys.stdout,indent=2)
     # the cluster may have been created with sudo (rootful podman) and won't
     # appear in rootless 'kind get clusters'.
     CLUSTER_EXISTS=false
-    if kind get clusters 2>/dev/null | grep -q "^${CLUSTER_NAME}$"; then
+    if kind get clusters 2>/dev/null | grep "^${CLUSTER_NAME}$" >/dev/null; then
         CLUSTER_EXISTS=true
     elif ${KUBECTL} cluster-info --context "kind-${CLUSTER_NAME}" &>/dev/null; then
         CLUSTER_EXISTS=true
@@ -437,8 +437,8 @@ EOF"
     # Label any non-CP nodes with the worker role (idempotent)
     LABELED=0
     for node in $(${KUBECTL} get nodes --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null); do
-        if ! ${KUBECTL} get node "$node" -o jsonpath='{.metadata.labels}' 2>/dev/null | grep -q 'node-role.kubernetes.io/control-plane'; then
-            if ${KUBECTL} get node "$node" -o jsonpath='{.metadata.labels}' 2>/dev/null | grep -q 'node-role.kubernetes.io/worker'; then
+        if ! ${KUBECTL} get node "$node" -o jsonpath='{.metadata.labels}' 2>/dev/null | grep 'node-role.kubernetes.io/control-plane' >/dev/null; then
+            if ${KUBECTL} get node "$node" -o jsonpath='{.metadata.labels}' 2>/dev/null | grep 'node-role.kubernetes.io/worker' >/dev/null; then
                 continue
             fi
             ${KUBECTL} label node "$node" node-role.kubernetes.io/worker="" 2>/dev/null || true
@@ -473,7 +473,7 @@ EOF"
         NODES=$(${KUBECTL} get nodes --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null)
     fi
     for node in ${NODES}; do
-        if echo "$node" | grep -q 'worker'; then
+        if [[ "$node" == *worker* ]]; then
             ${CONTAINER_TOOL} exec "$node" modprobe softdog soft_noboot=1 2>/dev/null && \
                 echo "  softdog (noboot) loaded on $node" || \
                 echo "  Warning: could not load softdog on $node (SNR/SBR watchdog reboot testing will be limited)"
