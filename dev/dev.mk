@@ -455,10 +455,33 @@ endif
 # The name-extraction awk programs in this recipe must read their full input:
 # an early exit kills the upstream printf with SIGPIPE (141) when a render
 # exceeds the pipe buffer.
+# opm does not read REGISTRY_AUTH_FILE (skopeo and podman do), so the recipe
+# copies it to ${XDG_CONFIG_HOME:-$HOME/.config}/containers/auth.json when that
+# path is absent and is not a symlink. containers/image always searches this
+# location on read, letting opm authenticate to protected registries such as
+# registry.redhat.io. Existing files and links are never modified.
 .PHONY: dev-olm-catalog-build
 dev-olm-catalog-build: dev-olm-build-push dev-olm-opm ## Build an FBC image connecting a released bundle to the source bundle
 	@rm -rf "$(DEV_OLM_CATALOG_DIR)" "$(DEV_OLM_CATALOG_DOCKERFILE)"
 	@mkdir -p "$(DEV_OLM_CATALOG_DIR)"
+	@if [ -n "$${REGISTRY_AUTH_FILE:-}" ] && [ -s "$${REGISTRY_AUTH_FILE}" ]; then \
+		if [ -n "$${XDG_CONFIG_HOME:-}" ]; then \
+			dev_olm_auth_dir="$${XDG_CONFIG_HOME}/containers"; \
+		elif [ -n "$${HOME:-}" ]; then \
+			dev_olm_auth_dir="$$HOME/.config/containers"; \
+		else \
+			dev_olm_auth_dir=""; \
+		fi; \
+		if [ -n "$$dev_olm_auth_dir" ]; then \
+			dev_olm_auth_file="$$dev_olm_auth_dir/auth.json"; \
+			if [ ! -e "$$dev_olm_auth_file" ] && [ ! -L "$$dev_olm_auth_file" ]; then \
+				echo "Placing registry auth at the default containers location for opm: $$dev_olm_auth_file"; \
+				mkdir -p "$$dev_olm_auth_dir"; \
+				cp "$${REGISTRY_AUTH_FILE}" "$$dev_olm_auth_file"; \
+				chmod 0600 "$$dev_olm_auth_file"; \
+			fi; \
+		fi; \
+	fi
 	"$(DEV_OLM_OPM)" generate dockerfile "$(DEV_OLM_CATALOG_DIR)"
 	"$(DEV_OLM_OPM)" init "$(DEV_OLM_PACKAGE_NAME)" \
 		--default-channel="$(DEV_OLM_CHANNEL)" \
