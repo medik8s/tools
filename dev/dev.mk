@@ -452,6 +452,9 @@ else
 	$(CONTAINER_TOOL) push $(if $(filter registry/podman,$(DEV_REGISTRY)/$(CONTAINER_TOOL)),--tls-verify=false) "$(DEV_OLM_BUNDLE_IMAGE)"
 endif
 
+# The name-extraction awk programs in this recipe must read their full input:
+# an early exit kills the upstream printf with SIGPIPE (141) when a render
+# exceeds the pipe buffer.
 .PHONY: dev-olm-catalog-build
 dev-olm-catalog-build: dev-olm-build-push dev-olm-opm ## Build an FBC image connecting a released bundle to the source bundle
 	@rm -rf "$(DEV_OLM_CATALOG_DIR)" "$(DEV_OLM_CATALOG_DOCKERFILE)"
@@ -463,16 +466,16 @@ dev-olm-catalog-build: dev-olm-build-push dev-olm-opm ## Build an FBC image conn
 		--output yaml > "$(DEV_OLM_CATALOG_DIR)/index.yaml"
 	@candidate="$$($(DEV_OLM_OPM) render "$(DEV_OLM_BUNDLE_IMAGE)" --output yaml)"; \
 		printf '%s\n' "$$candidate" >> "$(DEV_OLM_CATALOG_DIR)/index.yaml"; \
-		candidate_name="$$(printf '%s\n' "$$candidate" | awk '/^schema: olm.bundle$$|^image: /{bundle=1; next} bundle && /^name: /{print $$2; exit}')"; \
+		candidate_name="$$(printf '%s\n' "$$candidate" | awk '/^schema: olm.bundle$$|^image: /{bundle=1; next} bundle && /^name: / && !printed {print $$2; printed=1}')"; \
 		test -n "$$candidate_name" || { echo "Error: unable to read candidate bundle name." >&2; exit 1; }; \
 		previous_name=''; \
 		if [ -n "$(DEV_OLM_PREVIOUS_BUNDLE_IMAGE)" ]; then \
 			echo "=== Rendering previous bundle $(DEV_OLM_PREVIOUS_BUNDLE_IMAGE) ==="; \
 			previous="$$($(DEV_OLM_OPM) render "$(DEV_OLM_PREVIOUS_BUNDLE_IMAGE)" --output yaml)"; \
-			previous_pkg="$$(printf '%s\n' "$$previous" | awk '/^schema: olm.bundle$$|^image: /{bundle=1; next} bundle && /^package: /{print $$2; exit}')"; \
+			previous_pkg="$$(printf '%s\n' "$$previous" | awk '/^schema: olm.bundle$$|^image: /{bundle=1; next} bundle && /^package: / && !printed {print $$2; printed=1}')"; \
 			if [ "$$previous_pkg" = "$(DEV_OLM_PACKAGE_NAME)" ]; then \
 				printf '%s\n' "$$previous" >> "$(DEV_OLM_CATALOG_DIR)/index.yaml"; \
-				previous_name="$$(printf '%s\n' "$$previous" | awk '/^schema: olm.bundle$$|^image: /{bundle=1; next} bundle && /^name: /{print $$2; exit}')"; \
+				previous_name="$$(printf '%s\n' "$$previous" | awk '/^schema: olm.bundle$$|^image: /{bundle=1; next} bundle && /^name: / && !printed {print $$2; printed=1}')"; \
 				test -n "$$previous_name" || { echo "Error: unable to read previous bundle name." >&2; exit 1; }; \
 			else \
 				echo "=== Skipping previous bundle: its package '$$previous_pkg' differs from the catalog package '$(DEV_OLM_PACKAGE_NAME)' (e.g. package rename); building a clean-root catalog ==="; \
