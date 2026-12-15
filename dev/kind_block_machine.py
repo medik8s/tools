@@ -155,7 +155,8 @@ class MachineFixture:
             "SKIP_REGISTRY": "true", "KEEP_REGISTRY": "true", "KIND_EXPERIMENTAL_PROVIDER": "podman",
             "KIND_BLOCK_SMOKE_ARTIFACTS": f"{self.guest}/artifacts",
         }
-        for key in ("KIND_BLOCK_WORKERS", "KIND_HA", "KIND_POD_SUBNET", "KIND_SERVICE_SUBNET"):
+        for key in ("KIND_BLOCK_WORKERS", "KIND_HA", "KIND_POD_SUBNET", "KIND_SERVICE_SUBNET",
+                    "SETUP_NULL_DEVICE_WATCHDOG"):
             if key in os.environ:
                 values[key] = os.environ[key]
         return ["sudo", "-n", "env", "-u", "CONTAINER_HOST", "-u", "CONTAINER_CONNECTION",

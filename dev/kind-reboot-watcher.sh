@@ -17,8 +17,8 @@
 #                   This keeps the node down long enough for the victim's
 #                   heartbeat to age past maxHeartbeatAge (60s); restarting
 #                   sooner would let the agent resume heartbeating and fencing
-#                   would never confirm. Also re-creates the per-node null
-#                   /dev/watchdog device after restart (see setup-null-device-watchdog.sh).
+#                   would never confirm. Restore the simulated watchdog and
+#                   its sysfs files before reporting a successful restart.
 #   far           — fence agent mode for FenceAgentsRemediation on Kind. Acts as
 #                   a one-shot fence agent: executes --action on the container
 #                   named by --plug via the Docker REST API (--unix-socket).
@@ -342,8 +342,10 @@ while true; do
                         exit 1
                     fi
                     restarted_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-                    # Re-create the per-node null watchdog device (lost on container restart).
-                    ${CONTAINER_TOOL} exec "$node" sh -c 'rm -f /dev/watchdog; mknod /dev/watchdog c 1 3' 2>/dev/null || true
+                    if ! "${CONTAINER_TOOL}" exec "$node" /usr/local/sbin/medik8s-null-watchdog; then
+                        log "$node: watchdog restoration failed; keeping node in progress."
+                        exit 1
+                    fi
                     log "$node: container restarted, waiting for kubelet to return."
                     printf '%s\n' "$restarted_at" > "$SBR_HANDLED_DIR/$node.restarted.tmp"
                     mv "$SBR_HANDLED_DIR/$node.restarted.tmp" "$SBR_HANDLED_DIR/$node.restarted"
@@ -351,7 +353,11 @@ while true; do
             fi
 
             if [ "$ONCE" = true ]; then
-                wait
+                if [ "$MODE" = "sbr" ]; then
+                    wait "$!"
+                else
+                    wait
+                fi
                 log "--once mode, exiting after first reboot."
                 exit 0
             fi

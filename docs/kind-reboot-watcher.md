@@ -82,13 +82,19 @@ Waiting for fencing to succeed gives the victim's heartbeat time to age past
 the fencing threshold before the node agent resumes. Restarting too early
 could let the agent resume heartbeating before fencing is confirmed.
 
-After the signal or timeout, the watcher restarts the worker container, then
-attempts to recreate `/dev/watchdog` inside it as a null-backed character
-device (major 1, minor 3). Container restart loses that per-node device, and
-the recreation lets multiple Kind node agents open their own watchdog device
-after they come back. Device recreation is best effort; errors are suppressed.
-The cluster must have been prepared for this setup, typically with
-`SETUP_NULL_DEVICE_WATCHDOG=true make dev-setup`.
+Prepare the cluster with `SETUP_NULL_DEVICE_WATCHDOG=true make dev-setup`.
+Kind nodes share a kernel. Only one agent can open its software watchdog at a time.
+The setup script installs `dev/kind-null-watchdog.sh` in each node.
+The script creates a character device at `/dev/watchdog` that uses the null driver.
+It mounts a read-only directory over `/sys/class/watchdog` inside the node.
+The agent reads `watchdog0/dev` to match device `1:3` and `watchdog0/timeout` to obtain the 60-second timeout.
+The simulation tests timeout discovery. It cannot reset a node when updates stop.
+
+A container restart removes the simulated device and mount.
+A systemd command runs the helper before kubelet starts.
+The SBR watcher also runs the helper after it restarts the container.
+Both calls use a lock so they can safely restore the same files.
+The watcher records the restart only after the helper checks the device and timeout.
 
 ### FAR mode
 
@@ -159,9 +165,9 @@ Restart command error handling differs by mode:
   background handler exits due to strict Bash error handling; the watcher does
   not retry that restart. The main process keeps the node marked in progress
   until it sees `Ready=True`.
-- SBR mode logs a failed container restart and keeps the node marked in
-  progress without retrying. Watchdog-device recreation after a successful
-  restart remains best effort.
+- SBR mode logs a failed restart or watchdog restoration. It keeps the node
+  in progress without another restart. In `--once` mode, the watcher exits
+  with a nonzero status on failure.
 
 MDR waits indefinitely for a Machine deletion request; the caller must stop
 an idle watcher when tests finish. Replacement retains its fifteen-minute
@@ -281,7 +287,7 @@ action directly.
   checks handler completion and a fresh Ready heartbeat with
   `is_sbr_node_recovered`.
 - A background handler waits for the signal or timeout, restarts the
-  container, and in SBR mode recreates the null watchdog device.
+  container, and in SBR mode restores the simulated watchdog and its sysfs files.
 
 ## MDR Machine replacement
 
