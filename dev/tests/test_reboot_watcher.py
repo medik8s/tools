@@ -78,14 +78,15 @@ elif tool == "docker":
         save("restarts", restarts + 1)
     elif args[0] == "exec":
         with (root / "watchdogs").open("a") as out:
-            out.write(args[1] + "\n")
+            out.write(" ".join(args[1:]) + "\n")
+        sys.exit(int(os.environ["MOCK_WATCHDOG_STATUS"]))
 elif tool == "sleep":
     time.sleep(0.01)
 '''
 
 
 class SBRRebootWatcher(unittest.TestCase):
-    def run_watcher(self, rounds, once=True, mode="sbr", lifecycle=False):
+    def run_watcher(self, rounds, once=True, mode="sbr", lifecycle=False, watchdog_status=0):
         with tempfile.TemporaryDirectory(prefix="reboot-watcher-test-") as directory:
             root = Path(directory)
             commands = root / "bin"
@@ -97,6 +98,7 @@ class SBRRebootWatcher(unittest.TestCase):
             env = dict(os.environ) | {
                 "PATH": f"{commands}:{os.environ['PATH']}",
                 "MOCK_ROOT": directory, "MOCK_ROUNDS": json.dumps(rounds),
+                "MOCK_WATCHDOG_STATUS": str(watchdog_status),
                 "MOCK_LIFECYCLE": str(lifecycle).lower(),
                 "KUBECTL": "kubectl", "CONTAINER_TOOL": "docker",
                 "TMPDIR": directory,
@@ -108,11 +110,11 @@ class SBRRebootWatcher(unittest.TestCase):
             if once:
                 args.append("--once")
             result = subprocess.run(args, env=env, text=True, capture_output=True, timeout=20)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 1 if watchdog_status else 0, result.stdout + result.stderr)
             self.assertEqual(int((root / "restarts").read_text()), len(rounds))
             if mode == "sbr":
                 self.assertEqual((root / "watchdogs").read_text().splitlines(),
-                                 ["watcher-test-worker"] * len(rounds))
+                                 ["watcher-test-worker /usr/local/sbin/medik8s-null-watchdog"] * len(rounds))
             else:
                 self.assertFalse((root / "watchdogs").exists())
                 self.assertEqual(set((root / "resources").read_text().splitlines()),
@@ -130,6 +132,11 @@ class SBRRebootWatcher(unittest.TestCase):
         self.assertEqual(output.count("NotReady detected"), 1)
         self.assertNotIn("timeout waiting", output)
         self.assertLess(output.index("container restarted"), output.index("reboot complete"))
+
+    def test_failed_watchdog_restore_fails_once_mode(self):
+        output, _ = self.run_watcher([["active:True"]], watchdog_status=1)
+        self.assertIn("watchdog restoration failed", output)
+        self.assertNotIn("container restarted", output)
 
     def test_existing_completed_cr_restarts_without_timeout(self):
         output, polls = self.run_watcher([["active:True"]])
