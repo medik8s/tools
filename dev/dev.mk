@@ -834,3 +834,12 @@ dev-help: ## Show dev environment help
 	@echo "  MEDIK8S_REGISTRY_NAME=name  Registry container name (default: kind-registry)"
 	@echo "  MEDIK8S_REGISTRY_PORT=port  Registry port (default: 5000)"
 	@echo "  TTL_SH_TTL=2h              Image expiry on ttl.sh (default: 2h)"
+
+.PHONY: dev-rbac-aggregation-impact
+dev-rbac-aggregation-impact: ## Test the impact of disabling OLMv0 role aggregation (RHSB-2026-022 / CVE-2026-133354) on this operator's CRDs.
+	@$(DEV_DIR)/olm-aggregation-impact.sh \
+		$(if $(RBAC_AGG_API_GROUPS),--api-groups $(RBAC_AGG_API_GROUPS)) \
+		$(if $(RBAC_AGG_SA_ACTORS),--as-sa $(RBAC_AGG_SA_ACTORS)) \
+		$(if $(filter true,$(RBAC_AGG_SETUP_EXT_REMEDIATION)),--setup-ext-remediation) \
+		$(if $(RBAC_AGG_MODE),--mode $(RBAC_AGG_MODE)) \
+		$(if $(RBAC_AGG_TIMEOUT),--timeout $(RBAC_AGG_TIMEOUT))
