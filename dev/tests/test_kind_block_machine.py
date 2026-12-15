@@ -170,6 +170,16 @@ class MachineFixtureTests(unittest.TestCase):
                 self.assertIn("KIND_BLOCK_MODE=" + mode, argv)
                 self.assertIn("KUBECONFIG=" + fixture.guest + "/state/kubeconfig", argv)
 
+    def test_guest_forwards_explicit_watchdog_setting(self):
+        for value in ("true", "false"):
+            with self.subTest(value=value), patch.dict(os.environ, {"SETUP_NULL_DEVICE_WATCHDOG": value}):
+                argv = self.fixture(recorded=True).environment()
+                self.assertIn("SETUP_NULL_DEVICE_WATCHDOG=" + value, argv)
+
+    def test_guest_omits_watchdog_setting_by_default(self):
+        argv = self.fixture(recorded=True).environment()
+        self.assertFalse(any(arg.startswith("SETUP_NULL_DEVICE_WATCHDOG=") for arg in argv))
+
     def test_guest_command_preserves_shell_arguments(self):
         fixture = self.fixture(recorded=True)
         arguments = ["printf", "%s", "space value", "$(touch /tmp/not-created)", "quote'value", "line\nbreak"]

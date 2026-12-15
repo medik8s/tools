@@ -249,6 +249,10 @@ Install kubectl on macOS to inspect workloads from the host.
 The wrapper starts a stopped machine. It does not create, resize, replace, or reboot the machine.
 Set `KIND_BLOCK_MACHINE` when more than one machine exists.
 
+For SBR tests, export `SETUP_NULL_DEVICE_WATCHDOG=true` on macOS before you run `make dev-setup`.
+The wrapper forwards this setting to the VM to enable the [simulated watchdog](../docs/kind-reboot-watcher.md#sbr-mode) on each Kind node.
+By default, the simulation stays disabled.
+
 The wrapper installs missing Linux tools inside the VM.
 It downloads Kind v0.33.0, kubectl v1.35.0, and Go 1.26.0 when those tools are absent.
 When setup includes OLM, the wrapper installs Operator SDK v1.42.2 if the executable is absent.
